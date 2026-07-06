@@ -1,0 +1,129 @@
+#cloud-config
+# =============================================================
+# Example Co Packing Station Kiosk - Cloud Init
+# Compatible: Ubuntu 20.04, 22.04, 24.04 LTS
+# Usage: Paste into MAAS deploy user data field
+# =============================================================
+
+package_update: true
+package_upgrade: true
+packages:
+  - ubuntu-desktop
+  - ubuntu-restricted-extras
+  - openbox
+  - lightdm
+  - unclutter
+  - x11-xserver-utils
+  - openjdk-11-jdk
+  - gconf2
+  - trayer
+  - cups
+
+chpasswd:
+  list: |
+    ubuntu:PUTPASSWD_HERE
+  expire: false
+ssh_pwauth: true
+
+runcmd:
+  # ── Cleanup MAAS artifacts ──────────────────────────────────
+  - rm -f /etc/apt/apt.conf.d/90curtin-aptproxy
+  - rm -f /etc/cloud/cloud.cfg.d/50-curtin-networking.cfg
+  - rm -f /etc/cloud/cloud.cfg.d/curtin-preserve-sources.cfg
+
+  # ── Force LightDM as display manager ────────────────────────
+  - echo "/usr/sbin/lightdm" > /etc/X11/default-display-manager
+  - DEBIAN_FRONTEND=noninteractive dpkg-reconfigure lightdm
+  - systemctl mask gdm3
+  - systemctl enable lightdm
+  - systemctl set-default graphical.target
+
+  # ── LightDM auto-login config ────────────────────────────────
+  - mkdir -p /etc/lightdm
+  - |
+    cat > /etc/lightdm/lightdm.conf << 'LIGHTDM'
+    [Seat:*]
+    autologin-user=ubuntu
+    autologin-user-timeout=0
+    user-session=openbox
+    LIGHTDM
+
+  # ── Openbox kiosk autostart ──────────────────────────────────
+  - mkdir -p /home/ubuntu/.config/openbox
+  - |
+    cat > /home/ubuntu/.config/openbox/autostart << 'AUTOSTART'
+    xset s off &
+    xset -dpms &
+    xset s noblank &
+    unclutter -idle 3 -root &
+    trayer --edge top --align right --widthtype request --alpha 0 --tint 0x000000 &
+    sleep 2
+    DISPLAY=:0 XAUTHORITY=/home/ubuntu/.Xauthority java -jar /home/ubuntu/qz-tray.jar &
+    sleep 2
+    google-chrome \
+      --kiosk \
+      --no-sandbox \
+      --password-store=basic \
+      --disable-infobars \
+      --disable-session-crashed-bubble \
+      --disable-restore-session-state \
+      --noerrdialogs \
+      --disable-translate \
+      --no-first-run \
+      --disable-features=TranslateUI \
+      --disk-cache-dir=/dev/null \
+      http://packing.example.com &
+    AUTOSTART
+  - chmod +x /home/ubuntu/.config/openbox/autostart
+
+  # ── Openbox config ───────────────────────────────────────────
+  - |
+    cat > /home/ubuntu/.config/openbox/rc.xml << 'RCXML'
+    <?xml version="1.0" encoding="UTF-8"?>
+    <openbox_config xmlns="http://openbox.org/3.4/rc">
+      <keyboard></keyboard>
+      <mouse><context name="Root"></context></mouse>
+    </openbox_config>
+    RCXML
+
+  # ── Disable GNOME keyring popup ──────────────────────────────
+  - mkdir -p /home/ubuntu/.config/autostart
+  - |
+    cat > /home/ubuntu/.config/autostart/gnome-keyring.desktop << 'KEYRING'
+    [Desktop Entry]
+    Type=Application
+    Name=Disable Keyring
+    Exec=/bin/true
+    Hidden=true
+    KEYRING
+  - mkdir -p /home/ubuntu/.local/share/keyrings
+  - echo -n "" > /home/ubuntu/.local/share/keyrings/login.keyring
+  - chown -R ubuntu:ubuntu /home/ubuntu/.config /home/ubuntu/.local
+
+  # ── Download files from MAAS laptop ─────────────────────────
+  - wget http://10.0.50.99/qz-tray.jar -O /home/ubuntu/qz-tray.jar
+  - wget http://10.0.50.99/change-printer.sh -O /home/ubuntu/change-printer.sh
+  - wget http://10.0.50.99/printer-watchdog.sh -O /home/ubuntu/printer-watchdog.sh
+  - chmod +x /home/ubuntu/change-printer.sh /home/ubuntu/printer-watchdog.sh
+  - chown ubuntu:ubuntu /home/ubuntu/qz-tray.jar /home/ubuntu/change-printer.sh /home/ubuntu/printer-watchdog.sh
+
+  # ── Install Google Chrome ────────────────────────────────────
+  - wget https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -O /tmp/chrome.deb
+  - apt-get install -y /tmp/chrome.deb
+
+  # ── Install MeshCentral agent ────────────────────────────────
+  - wget "https://10.0.50.30:4430/meshagents?script=1" --no-check-certificate -O /tmp/meshinstall.sh
+  - chmod 755 /tmp/meshinstall.sh
+  - /tmp/meshinstall.sh https://10.0.50.30:4430 'YOUR_MESH_KEY'
+
+  # ── Configure Zebra printer ──────────────────────────────────
+  - bash /home/ubuntu/change-printer.sh || true
+
+  # ── Setup printer watchdog cron (every 30 seconds) ──────────
+  - (crontab -l 2>/dev/null; echo "* * * * * /home/ubuntu/printer-watchdog.sh") | crontab -
+  - (crontab -l 2>/dev/null; echo "* * * * * sleep 30 && /home/ubuntu/printer-watchdog.sh") | crontab -
+
+power_state:
+  mode: reboot
+  delay: now
+  message: Rebooting into kiosk

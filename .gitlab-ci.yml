@@ -1,0 +1,56 @@
+# =============================================================
+# Example Co Kiosk - GitLab CI Pipeline
+# Validates scripts and syncs files to MAAS laptop on merge
+# =============================================================
+
+stages:
+  - validate
+  - sync
+
+# Validate shell scripts
+validate-scripts:
+  stage: validate
+  image: ubuntu:22.04
+  script:
+    - apt-get update -qq && apt-get install -y shellcheck
+    - shellcheck scripts/change-printer.sh
+    - shellcheck scripts/printer-watchdog.sh
+    - shellcheck scripts/fix-byid.sh
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == "main"
+
+# Validate cloud-init YAML syntax
+validate-cloud-init:
+  stage: validate
+  image: ubuntu:22.04
+  script:
+    - apt-get update -qq && apt-get install -y python3-pip
+    - pip3 install cloud-init
+    - cloud-init schema --config-file cloud-init/kiosk-cloud-init.yaml
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == "main"
+  allow_failure: true
+
+# Sync scripts to MAAS laptop on main branch merge
+sync-to-maas:
+  stage: sync
+  image: ubuntu:22.04
+  before_script:
+    - apt-get update -qq && apt-get install -y openssh-client
+    - mkdir -p ~/.ssh
+    - echo "$MAAS_SSH_KEY" > ~/.ssh/id_rsa
+    - chmod 600 ~/.ssh/id_rsa
+    - ssh-keyscan -H 10.0.50.99 >> ~/.ssh/known_hosts
+  script:
+    - scp scripts/change-printer.sh itadmin@10.0.50.99:/home/itadmin/
+    - scp scripts/printer-watchdog.sh itadmin@10.0.50.99:/home/itadmin/
+    - scp maas/curtin_userdata_custom itadmin@10.0.50.99:/tmp/
+    - ssh itadmin@10.0.50.99 "sudo cp /tmp/curtin_userdata_custom /var/snap/maas/common/preseeds/curtin_userdata_custom"
+    - echo "Files synced to MAAS laptop successfully"
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+  environment:
+    name: production
+    url: http://10.0.50.99:5240/MAAS

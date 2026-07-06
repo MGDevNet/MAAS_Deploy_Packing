@@ -1,0 +1,23 @@
+#cloud-config
+# =============================================================
+# Curtin preseed for MAAS deployment
+# Location on MAAS server:
+#   /var/snap/maas/common/preseeds/curtin_userdata_custom
+#
+# Removes MAAS apt proxy and old cloud-init configs
+# after every deployment
+# =============================================================
+
+debconf_selections:
+ maas: |
+  {{for line in str(curtin_preseed).splitlines()}}
+  {{line}}
+  {{endfor}}
+grub:
+ install_devices: []
+ update_nvram: false
+late_commands:
+ maas: [wget, '--no-proxy', '{{node_disable_pxe_url}}', '--post-data', '{{node_disable_pxe_data}}', '-O', '/dev/null']
+ remove_apt_proxy: [rm, -f, /target/etc/apt/apt.conf.d/90curtin-aptproxy]
+ remove_cloud_net: [rm, -f, /target/etc/cloud/cloud.cfg.d/50-curtin-networking.cfg]
+ remove_cloud_sources: [rm, -f, /target/etc/cloud/cloud.cfg.d/curtin-preserve-sources.cfg]

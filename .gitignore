@@ -1,0 +1,14 @@
+# Binary files - download separately
+*.jar
+*.deb
+
+# Secrets
+*.key
+*.pem
+*.secret
+*.token
+
+# OS files
+.DS_Store
+Thumbs.db
+*.swp
