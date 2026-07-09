@@ -2,124 +2,97 @@
 
 ## Pre-Demo Checklist
 
+On the MAAS laptop:
 ```bash
-# Verify MAAS is running
 sudo maas status
 
-# Verify nginx is serving files
+# nginx must be serving all required files
 curl -I http://10.0.50.99/qz-tray.jar
 curl -I http://10.0.50.99/change-printer.sh
 curl -I http://10.0.50.99/printer-watchdog.sh
-curl -I http://10.0.50.99/google-chrome-stable_current_amd64.deb
-
-# Verify MeshCentral is up
-# Open https://10.0.50.30:4430
+curl -I http://10.0.50.99/kiosk-check.sh
 ```
 
-- Zebra ZD421 printer connected via USB and powered on
-- Labels loaded in printer
-- Packing station machines powered off and ready
+- MeshCentral reachable at `https://10.0.50.30:4430`
+- Zebra ZD421 connected via USB, powered on, labels loaded
+- Packing station machines powered off, MACs already added to MAAS
 
 ---
 
 ## Demo Script (~45 minutes)
 
-### 1. Project Overview (5 min)
+### 1. Project overview (5 min)
 
-**Problem solved:**
-- Packing stations previously required manual Windows setup
-- No remote management
-- Printer configuration was manual and error-prone
+**Before:** manual Windows setup per station, no remote management,
+printer config done by hand and error-prone.
 
-**Solution:**
-- Fully automated bare-metal deployment via MAAS
-- Ubuntu kiosk → Chrome → packing.example.com
-- Zebra printer auto-configured
-- MeshCentral for remote management
-- Entire setup: ~20 minutes, zero manual steps
+**After:** zero-touch deployment. Machine PXE boots, installs Ubuntu,
+self-configures into a locked-down Chrome kiosk with label printing and
+remote management. ~20 minutes, no manual steps after clicking Deploy.
 
----
+### 2. Show MAAS (3 min)
 
-### 2. Show MAAS UI (3 min)
+Open `http://10.0.50.99:5240/MAAS` → Machines list.
 
-- Open `http://10.0.50.99:5240/MAAS`
-- Show machines list
-- Explain: *"MAAS is our bare-metal provisioning system. It PXE boots machines, commissions them, and deploys Ubuntu automatically with all software pre-configured."*
+> "MAAS is our bare-metal provisioning system. It PXE boots machines,
+> commissions them, and deploys Ubuntu with everything pre-configured."
 
----
+### 3. Deploy machine 1 — then explain while it runs
 
-### 3. Deploy Machine 1 (start, then explain while running)
-
-**Steps:**
-1. Select machine → Take action → **Release** → Quick erase → Release
+1. Select machine → Release → Quick erase
 2. Power on to wipe → wait for **Ready**
-3. Select → **Deploy**
-4. OS: Ubuntu 22.04 LTS
-5. Paste `cloud-init/kiosk-cloud-init.yaml` into user data
-6. Click **Deploy machine**
-7. Power on manually
+3. Deploy → Ubuntu 24.04 LTS
+4. Paste `cloud-init/kiosk-cloud-init.yaml` into user data
+5. Deploy machine → power on manually
 
-**Say while deploying:**
-> *"The machine is now PXE booting from MAAS. It will install Ubuntu, then our cloud-init script automatically installs Chrome kiosk, QZ Tray for label printing, MeshCentral agent, and configures the Zebra printer. No manual steps needed."*
+> "cloud-init installs the desktop stack, Chrome kiosk, QZ Tray print
+> bridge, MeshCentral agent, and configures the Zebra printer with the
+> right label size — all without us touching it."
 
----
+### 4. Deploy machines 2 and 3 in parallel
 
-### 4. Deploy Machines 2 and 3 (parallel)
+> "MAAS handles multiple deployments simultaneously."
 
-Start deploy on machines 2 and 3 while machine 1 is deploying.
+### 5. First machine boots (~20 min)
 
-> *"We can deploy multiple machines simultaneously. MAAS handles them all in parallel."*
+- Chrome opens fullscreen on `packing.example.com`
+- No desktop, no taskbar, no address bar
+- Fully locked down
 
----
+### 6. Printer demo
 
-### 5. First Machine Boots (~20 min after deploy)
+Print a real label from the web app. Then show the swap workflow:
 
-Show:
-- Chrome opens fullscreen → packing.example.com
-- No desktop, no taskbar, completely locked down
-- Machine is fully operational
-
----
-
-### 6. Printer Demo
-
-**Print a label from the web app:**
-- Show packing.example.com
-- Trigger a label print
-- Zebra prints 4x2 label
-
-**Printer swap demo:**
 ```bash
-# SSH in or use MeshCentral terminal
 sudo bash /home/ubuntu/change-printer.sh
 ```
-- Show it auto-detects serial, updates config, prints test label
-- Explain watchdog: *"The printer watchdog runs every 30 seconds. If someone swaps the printer, it detects the serial number change and auto-reconfigures — no manual intervention needed."*
 
----
+> "The watchdog runs every 30 seconds. It compares the connected printer's
+> USB serial to the configured one. Swap the printer and it reconfigures
+> itself automatically — nobody has to log in."
 
-### 7. Remote Management Demo
+### 7. Health check
 
-**In MeshCentral (https://10.0.50.30:4430):**
-1. Show all 3 machines registered automatically
-2. Remote desktop into a machine
-3. Open terminal remotely
-4. Reboot machine remotely
-5. Show it comes back up in kiosk mode
+```bash
+bash /home/ubuntu/kiosk-check.sh
+```
 
-> *"All machines register with MeshCentral automatically. We can remotely access, reboot, or troubleshoot any packing station without physically touching it."*
+Walk through the output — QZ Tray install, ownership, ports, printer
+serial match, browser, autostart, watchdog, MeshCentral.
 
----
+### 8. Remote management
 
-### 8. Move to Production VLAN
+In MeshCentral (`https://10.0.50.30:4430`):
+- All machines registered automatically
+- Remote desktop into one
+- Open a terminal
+- Reboot remotely, show it returns to kiosk
 
-> *"After deployment on VLAN 50, we just plug the machine into VLAN 70 — the production packing network. It gets a new IP from Meraki DHCP automatically and keeps working."*
+### 9. Move to production VLAN
 
-- Unplug from VLAN 50 port
-- Plug into VLAN 70 port
-- Machine gets 10.0.70.x IP
-- Chrome kiosk still works
-- MeshCentral reconnects via inter-VLAN routing
+> "After deploy on VLAN 50, we plug the machine into VLAN 70. Netplan is
+> set to DHCP on all ethernet, so it picks up a production IP and keeps
+> working. MeshCentral reconnects over inter-VLAN routing."
 
 ---
 
@@ -127,28 +100,43 @@ sudo bash /home/ubuntu/change-printer.sh
 
 | Point | Detail |
 |-------|--------|
-| Zero touch | No manual config after deploy trigger |
+| Zero touch | No manual config after clicking Deploy |
 | Consistent | Every machine identical |
-| Scalable | Same process for 10, 20, 50 machines |
-| Recoverable | Redeploy in 20 min if machine breaks |
-| Remote | MeshCentral for all management |
-| Printer swap | One command, auto-detected |
+| Scalable | Same process for 3 or 50 machines |
+| Recoverable | Redeploy in ~20 min restores a perfect state |
+| Remote | MeshCentral for everything |
+| Printer swap | Auto-detected within 30 seconds |
+| Diagnosable | `kiosk-check.sh` gives a full status in one command |
 
 ---
 
-## Q&A Answers
+## Hard-Won Lessons (worth mentioning)
 
-**Q: Machine breaks?**
-> Redeploy from MAAS in ~20 minutes, perfect state restored.
+- **QZ Tray must use the proper install**, not `java -jar`. The raw jar
+  dies unpredictably (2 hours to 3 days).
+- **`/opt/qz-tray` must be owned by `ubuntu` with the jar executable.**
+  Owned by root, QZ Tray hangs silently — no error, never opens port 8182.
+  This cost us three broken stations before we found it.
+- **Google Chrome `.deb`, never `chromium-browser`** — the latter is a
+  snap wrapper that needs the snap store at install time.
+- **`lpadmin` rejects printer names with spaces** — `printers.conf` has to
+  be written directly for "Pack Printer".
+- **Meraki MX105 won't forward PXE options 66/67 reliably** — MAAS owns
+  DHCP for the 10.0.50.50–70 provisioning range.
 
-**Q: Printer breaks?**
-> Plug in new same-model Zebra. Watchdog auto-detects in 30 seconds, or run `sudo bash change-printer.sh` manually.
+---
 
-**Q: More machines?**
-> Add MAC to MAAS, PXE boot, deploy. Same every time.
+## Q&A
 
-**Q: Other locations?**
-> Yes — MAAS can be replicated at any warehouse. Cloud-init works anywhere with internet.
+**Machine breaks?** Redeploy from MAAS, ~20 minutes, perfect state.
 
-**Q: Ubuntu version?**
-> Ubuntu 20.04, 22.04, and 24.04 all work with the same script.
+**Printer breaks?** Plug in a new same-model Zebra. The watchdog detects
+the serial change within 30 seconds and reconfigures. Or run
+`sudo bash change-printer.sh` manually.
+
+**More machines?** Add the MAC to MAAS, PXE boot, deploy. Same every time.
+
+**Other warehouses?** Replicate the MAAS laptop. cloud-init works anywhere
+with internet.
+
+**Ubuntu version?** 20.04, 22.04, and 24.04 all work with the same script.

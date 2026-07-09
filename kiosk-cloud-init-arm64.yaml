@@ -1,0 +1,226 @@
+#cloud-config
+# =============================================================
+# Example Co Packing Station Kiosk - Cloud Init (Raspberry Pi / arm64)
+# Target: Raspberry Pi 5, Ubuntu 24.04 arm64
+# Deploy: place in /boot/firmware/user-data on the SD card
+#
+# Differences from x86:
+#   - Chromium (no Google Chrome build for arm64)
+#   - --app mode + auto-restart loop + wmctrl fullscreen
+#     (better for the packing.example.com SSO flow)
+#   - xbindkeys locks down kiosk keyboard shortcuts
+#   - QZ Tray tarball pulled from MAAS laptop (arm64 build)
+#
+# QZ TRAY CRITICAL:
+#   /opt/qz-tray must be owned by the desktop user and the jar
+#   must be executable (755). Root ownership => silent hang,
+#   never binds 8182, no error message.
+# =============================================================
+
+hostname: packing-pi
+manage_etc_hosts: true
+
+users:
+  - name: ubuntu
+    plain_text_passwd: PUTPASSWD_HERE
+    lock_passwd: false
+    shell: /bin/bash
+    groups: [sudo, lp, lpadmin]
+    sudo: ALL=(ALL) NOPASSWD:ALL
+
+ssh_pwauth: true
+
+package_update: true
+package_upgrade: true
+packages:
+  - openbox
+  - lightdm
+  - unclutter
+  - x11-xserver-utils
+  - xbindkeys
+  - wmctrl
+  - openjdk-11-jdk
+  - trayer
+  - cups
+  - chromium-browser
+
+runcmd:
+  # ── Force LightDM as display manager (mask gdm3) ────────────
+  - echo "/usr/sbin/lightdm" > /etc/X11/default-display-manager
+  - DEBIAN_FRONTEND=noninteractive dpkg-reconfigure lightdm
+  - systemctl mask gdm3 || true
+  - systemctl enable lightdm
+  - systemctl set-default graphical.target
+
+  # ── LightDM auto-login ───────────────────────────────────────
+  - mkdir -p /etc/lightdm
+  - |
+    cat > /etc/lightdm/lightdm.conf << 'LIGHTDM'
+    [Seat:*]
+    autologin-user=ubuntu
+    autologin-user-timeout=0
+    user-session=openbox
+    LIGHTDM
+
+  # ── gconftool-2 stub (QZ Tray legacy GNOME2 dependency) ─────
+  - |
+    cat > /usr/local/bin/gconftool-2 << 'GCONF'
+    #!/bin/bash
+    echo ""
+    GCONF
+  - chmod +x /usr/local/bin/gconftool-2
+
+  # ── QZ Tray: proper install structure from MAAS laptop ──────
+  # Tarball made from a working /opt/qz-tray on an arm64 Pi:
+  #   cd /opt && tar -czf qz-tray-arm64.tar.gz qz-tray/
+  - wget http://10.0.50.99/qz-tray-arm64.tar.gz -O /tmp/qz-tray.tar.gz
+  - tar -xzf /tmp/qz-tray.tar.gz -C /opt/
+
+  # ── CRITICAL: ownership + perms (else QZ Tray hangs silently) ─
+  - chown -R ubuntu:ubuntu /opt/qz-tray
+  - chown -R ubuntu:ubuntu /srv/qz || true
+  - chmod 755 /opt/qz-tray/qz-tray
+  - chmod 755 /opt/qz-tray/qz-tray.jar
+  - chmod 755 /opt/qz-tray/qz-tray.properties
+  - chmod 755 /opt/qz-tray/qz-tray.svg || true
+
+  # ── Openbox autostart (trayer -> QZ Tray -> kiosk) ──────────
+  - mkdir -p /home/ubuntu/.config/openbox
+  - |
+    cat > /home/ubuntu/.config/openbox/autostart << 'AUTOSTART'
+    xset s off &
+    xset -dpms &
+    xset s noblank &
+    unclutter -idle 3 -root &
+
+    # System tray - QZ Tray requires one to attach to
+    trayer --edge top --align right --widthtype request --alpha 0 --tint 0x000000 &
+    sleep 3
+
+    # Kiosk keyboard lockdown
+    xbindkeys -f /home/ubuntu/.xbindkeysrc-kiosk &
+
+    # QZ Tray via proper launcher
+    /opt/qz-tray/qz-tray &
+    sleep 5
+
+    # Kiosk browser (auto-restart loop)
+    /home/ubuntu/kiosk.sh &
+    AUTOSTART
+  - chmod +x /home/ubuntu/.config/openbox/autostart
+
+  # ── Openbox config ───────────────────────────────────────────
+  - |
+    cat > /home/ubuntu/.config/openbox/rc.xml << 'RCXML'
+    <?xml version="1.0" encoding="UTF-8"?>
+    <openbox_config xmlns="http://openbox.org/3.4/rc">
+      <keyboard></keyboard>
+      <mouse><context name="Root"></context></mouse>
+    </openbox_config>
+    RCXML
+
+  # ── Kiosk script: app mode + fullscreen + auto-restart ──────
+  - |
+    cat > /home/ubuntu/kiosk.sh << 'KIOSK'
+    #!/bin/bash
+    export DISPLAY=:0
+    xset s off
+    xset s noblank
+    xset -dpms
+
+    while true; do
+      chromium-browser \
+        --start-maximized \
+        --incognito \
+        --no-first-run \
+        --disable-features=TabSearch \
+        --disable-new-tab-first-run \
+        --disable-infobars \
+        --disable-session-crashed-bubble \
+        --disable-translate \
+        --check-for-update-interval=31536000 \
+        --app="https://packing.example.com" &
+      CHROMIUM_PID=$!
+
+      # Force fullscreen once the window appears
+      for i in {1..30}; do
+        sleep 1
+        if wmctrl -x -l | grep -qi chromium; then
+          wmctrl -x -r Chromium -b add,fullscreen
+          break
+        fi
+      done
+
+      wait $CHROMIUM_PID
+      echo "Browser closed or crashed - restarting in 3 seconds"
+      sleep 3
+    done
+    KIOSK
+  - chmod +x /home/ubuntu/kiosk.sh
+
+  # ── xbindkeys kiosk lockdown ─────────────────────────────────
+  - |
+    cat > /home/ubuntu/.xbindkeysrc-kiosk << 'XBIND'
+    # Block Ctrl+T (new tab)
+    "true"
+      Control + t
+    # Block Ctrl+N (new window)
+    "true"
+      Control + n
+    # Block Ctrl+Shift+I (incognito/devtools)
+    "true"
+      Control + Shift + i
+    # Block F1
+    "true"
+      F1
+    # Block Ctrl+D (bookmark)
+    "true"
+      Control + d
+    # Block Ctrl+P (print dialog)
+    "true"
+      Control + p
+    # Block Windows/Super keys
+    "true"
+      Super_L
+    "true"
+      Super_R
+    XBIND
+
+  # ── Disable GNOME keyring popup ──────────────────────────────
+  - mkdir -p /home/ubuntu/.config/autostart
+  - |
+    cat > /home/ubuntu/.config/autostart/gnome-keyring.desktop << 'KEYRING'
+    [Desktop Entry]
+    Type=Application
+    Name=Disable Keyring
+    Exec=/bin/true
+    Hidden=true
+    KEYRING
+  - mkdir -p /home/ubuntu/.local/share/keyrings
+  - echo -n "" > /home/ubuntu/.local/share/keyrings/login.keyring
+
+  # ── Helper scripts from MAAS laptop ─────────────────────────
+  - wget http://10.0.50.99/change-printer.sh -O /home/ubuntu/change-printer.sh
+  - wget http://10.0.50.99/printer-watchdog.sh -O /home/ubuntu/printer-watchdog.sh
+  - wget http://10.0.50.99/kiosk-check.sh -O /home/ubuntu/kiosk-check.sh || true
+  - chmod +x /home/ubuntu/change-printer.sh /home/ubuntu/printer-watchdog.sh
+  - chmod +x /home/ubuntu/kiosk-check.sh || true
+
+  # ── Fix ownership ────────────────────────────────────────────
+  - chown -R ubuntu:ubuntu /home/ubuntu
+
+  # ── MeshCentral agent (arm64) ────────────────────────────────
+  - wget "https://10.0.50.30:4430/meshagents?script=1" --no-check-certificate -O /tmp/meshinstall.sh
+  - chmod 755 /tmp/meshinstall.sh
+  - /tmp/meshinstall.sh https://10.0.50.30:4430 'YOUR_MESH_KEY' || true
+
+  # ── Configure Zebra printer ──────────────────────────────────
+  - bash /home/ubuntu/change-printer.sh || true
+
+  # ── Printer watchdog cron — as ubuntu, every 30 seconds ─────
+  - (crontab -u ubuntu -l 2>/dev/null | grep -v printer-watchdog; echo "* * * * * /home/ubuntu/printer-watchdog.sh"; echo "* * * * * sleep 30 && /home/ubuntu/printer-watchdog.sh") | crontab -u ubuntu -
+
+power_state:
+  mode: reboot
+  delay: now
+  message: Rebooting into kiosk

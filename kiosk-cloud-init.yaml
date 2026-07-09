@@ -1,8 +1,14 @@
 #cloud-config
 # =============================================================
-# Example Co Packing Station Kiosk - Cloud Init
+# Example Co Packing Station Kiosk - Cloud Init (x86_64)
 # Compatible: Ubuntu 20.04, 22.04, 24.04 LTS
-# Usage: Paste into MAAS deploy user data field
+#
+# QZ TRAY NOTES:
+#   - Uses PROPER install (/opt/qz-tray), NOT raw `java -jar`.
+#     The raw jar method is unstable and dies (2h - 3 days).
+#   - CRITICAL: /opt/qz-tray must be owned by ubuntu and the jar
+#     must be executable (755). Owned by root => QZ Tray hangs
+#     silently at startup, never binds 8182, no error shown.
 # =============================================================
 
 package_update: true
@@ -15,9 +21,9 @@ packages:
   - unclutter
   - x11-xserver-utils
   - openjdk-11-jdk
-  - gconf2
   - trayer
   - cups
+  - wmctrl
 
 chpasswd:
   list: |
@@ -31,6 +37,22 @@ runcmd:
   - rm -f /etc/cloud/cloud.cfg.d/50-curtin-networking.cfg
   - rm -f /etc/cloud/cloud.cfg.d/curtin-preserve-sources.cfg
 
+  # ── Force DHCP on all ethernet (works on any VLAN) ──────────
+  - rm -f /etc/netplan/*.yaml
+  - |
+    cat > /etc/netplan/50-cloud-init.yaml << 'NETPLAN'
+    network:
+      version: 2
+      ethernets:
+        all-en:
+          match:
+            name: "e*"
+          dhcp4: true
+          dhcp6: false
+    NETPLAN
+  - chmod 600 /etc/netplan/50-cloud-init.yaml
+  - netplan apply
+
   # ── Force LightDM as display manager ────────────────────────
   - echo "/usr/sbin/lightdm" > /etc/X11/default-display-manager
   - DEBIAN_FRONTEND=noninteractive dpkg-reconfigure lightdm
@@ -38,7 +60,7 @@ runcmd:
   - systemctl enable lightdm
   - systemctl set-default graphical.target
 
-  # ── LightDM auto-login config ────────────────────────────────
+  # ── LightDM auto-login ───────────────────────────────────────
   - mkdir -p /etc/lightdm
   - |
     cat > /etc/lightdm/lightdm.conf << 'LIGHTDM'
@@ -48,7 +70,39 @@ runcmd:
     user-session=openbox
     LIGHTDM
 
+  # ── gconftool-2 stub (QZ Tray legacy GNOME2 dependency) ─────
+  # gconf2 was removed in Ubuntu 24.04 but QZ Tray 1.5.7 calls it
+  - |
+    cat > /usr/local/bin/gconftool-2 << 'GCONF'
+    #!/bin/bash
+    echo ""
+    GCONF
+  - chmod +x /usr/local/bin/gconftool-2
+
+  # ── Install Google Chrome (.deb — NOT chromium snap) ────────
+  - wget https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -O /tmp/chrome.deb
+  - apt-get install -y /tmp/chrome.deb
+
+  # ── Install QZ Tray PROPERLY (stock 2.2.6 from qz.sh) ───────
+  # Creates /opt/qz-tray/ with bundled JRE, launcher script,
+  # correct JVM flags, and auto-generated SSL certs
+  - wget -O - qz.sh | bash
+
+  # ── Swap in custom jar (required by packing.example.com) ────
+  - pkill -9 -f qz-tray || true
+  - sleep 3
+  - cp /opt/qz-tray/qz-tray.jar /opt/qz-tray/qz-tray.jar.stock
+  - wget http://10.0.50.99/qz-tray.jar -O /opt/qz-tray/qz-tray.jar
+
+  # ── CRITICAL: ownership + perms (else QZ Tray hangs silently) ─
+  - chown -R ubuntu:ubuntu /opt/qz-tray
+  - chown -R ubuntu:ubuntu /srv/qz || true
+  - chmod 755 /opt/qz-tray/qz-tray.jar
+  - chmod 755 /opt/qz-tray/qz-tray.properties
+  - chmod 755 /opt/qz-tray/qz-tray.svg
+
   # ── Openbox kiosk autostart ──────────────────────────────────
+  # Order matters: trayer -> QZ Tray -> Chrome
   - mkdir -p /home/ubuntu/.config/openbox
   - |
     cat > /home/ubuntu/.config/openbox/autostart << 'AUTOSTART'
@@ -56,10 +110,15 @@ runcmd:
     xset -dpms &
     xset s noblank &
     unclutter -idle 3 -root &
+
+    # System tray - QZ Tray requires one to attach to
     trayer --edge top --align right --widthtype request --alpha 0 --tint 0x000000 &
-    sleep 2
-    DISPLAY=:0 XAUTHORITY=/home/ubuntu/.Xauthority java -jar /home/ubuntu/qz-tray.jar &
-    sleep 2
+    sleep 3
+
+    # QZ Tray via proper launcher (bundled JRE + correct JVM flags)
+    /opt/qz-tray/qz-tray &
+    sleep 5
+
     google-chrome \
       --kiosk \
       --no-sandbox \
@@ -98,18 +157,16 @@ runcmd:
     KEYRING
   - mkdir -p /home/ubuntu/.local/share/keyrings
   - echo -n "" > /home/ubuntu/.local/share/keyrings/login.keyring
-  - chown -R ubuntu:ubuntu /home/ubuntu/.config /home/ubuntu/.local
 
-  # ── Download files from MAAS laptop ─────────────────────────
-  - wget http://10.0.50.99/qz-tray.jar -O /home/ubuntu/qz-tray.jar
+  # ── Download helper scripts from MAAS laptop ────────────────
   - wget http://10.0.50.99/change-printer.sh -O /home/ubuntu/change-printer.sh
   - wget http://10.0.50.99/printer-watchdog.sh -O /home/ubuntu/printer-watchdog.sh
+  - wget http://10.0.50.99/kiosk-check.sh -O /home/ubuntu/kiosk-check.sh || true
   - chmod +x /home/ubuntu/change-printer.sh /home/ubuntu/printer-watchdog.sh
-  - chown ubuntu:ubuntu /home/ubuntu/qz-tray.jar /home/ubuntu/change-printer.sh /home/ubuntu/printer-watchdog.sh
+  - chmod +x /home/ubuntu/kiosk-check.sh || true
 
-  # ── Install Google Chrome ────────────────────────────────────
-  - wget https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -O /tmp/chrome.deb
-  - apt-get install -y /tmp/chrome.deb
+  # ── Fix all ownership under /home/ubuntu ────────────────────
+  - chown -R ubuntu:ubuntu /home/ubuntu
 
   # ── Install MeshCentral agent ────────────────────────────────
   - wget "https://10.0.50.30:4430/meshagents?script=1" --no-check-certificate -O /tmp/meshinstall.sh
@@ -119,9 +176,8 @@ runcmd:
   # ── Configure Zebra printer ──────────────────────────────────
   - bash /home/ubuntu/change-printer.sh || true
 
-  # ── Setup printer watchdog cron (every 30 seconds) ──────────
-  - (crontab -l 2>/dev/null; echo "* * * * * /home/ubuntu/printer-watchdog.sh") | crontab -
-  - (crontab -l 2>/dev/null; echo "* * * * * sleep 30 && /home/ubuntu/printer-watchdog.sh") | crontab -
+  # ── Printer watchdog cron — as ubuntu, every 30 seconds ─────
+  - (crontab -u ubuntu -l 2>/dev/null | grep -v printer-watchdog; echo "* * * * * /home/ubuntu/printer-watchdog.sh"; echo "* * * * * sleep 30 && /home/ubuntu/printer-watchdog.sh") | crontab -u ubuntu -
 
 power_state:
   mode: reboot
