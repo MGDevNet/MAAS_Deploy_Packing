@@ -188,6 +188,7 @@ network boot via MAAS requires community UEFI firmware and is fragile).
 | `FileNotFoundError: /dev/disk/by-id/` | SSD with fake serial (e.g. `AA2021111107`) → run `10-fix-disk-byid` commissioning script |
 | Machine keeps VLAN 50 IP after move | Static netplan from curtin → cloud-init rewrites netplan to DHCP on `en*` |
 | Meraki won't PXE boot machines | Meraki MX105 does not reliably forward options 66/67 → MAAS owns DHCP for 10.0.50.50–70 |
+| `Error determining BMC task queue` (UnroutablePowerWorkflowException) on deploy | MAAS Temporal power-routing lost the BMC→rack association (common after a restart/fresh install, even for manual power). Fix: `maas itadmin machine update <system_id> power_type=manual power_parameters='{}'` to rebuild the routing |
 
 ## Project Structure
 
@@ -208,8 +209,15 @@ example-kiosk/
 │   ├── kiosk-check.sh                # health check / diagnostics
 │   └── fix-byid.sh                   # MAAS commissioning fix for generic SSDs
 └── docs/
+    ├── architecture.html             # standalone visual architecture page (open in any browser)
     └── maas-setup.md                 # MAAS install & config guide
 ```
+
+## Architecture Diagram
+
+`docs/architecture.html` is a self-contained page (no dependencies, works
+offline) showing the system layout, deployment pipeline, runtime stack, and
+the known-issues table. Open it directly in a browser or host it anywhere.
 
 ## Remote Management
 
