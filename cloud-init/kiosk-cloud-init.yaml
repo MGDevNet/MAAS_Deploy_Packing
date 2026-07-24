@@ -9,8 +9,13 @@
 #   - CRITICAL: /opt/qz-tray must be owned by ubuntu and the jar
 #     must be executable (755). Owned by root => QZ Tray hangs
 #     silently at startup, never binds 8182, no error shown.
+#
+# SELF-HEALING:
+#   - kiosk-watchdog.sh runs from openbox autostart and keeps
+#     QZ Tray + Chrome alive. If either dies, it relaunches them
+#     within ~5s. It also performs the initial launch (trayer ->
+#     QZ Tray -> Chrome), so they are NOT started directly here.
 # =============================================================
-
 package_update: true
 package_upgrade: true
 packages:
@@ -24,13 +29,11 @@ packages:
   - trayer
   - cups
   - wmctrl
-
 chpasswd:
   list: |
     ubuntu:PUTPASSWD_HERE
   expire: false
 ssh_pwauth: true
-
 runcmd:
   # ── Cleanup MAAS artifacts ──────────────────────────────────
   - rm -f /etc/apt/apt.conf.d/90curtin-aptproxy
@@ -71,7 +74,6 @@ runcmd:
     LIGHTDM
 
   # ── gconftool-2 stub (QZ Tray legacy GNOME2 dependency) ─────
-  # gconf2 was removed in Ubuntu 24.04 but QZ Tray 1.5.7 calls it
   - |
     cat > /usr/local/bin/gconftool-2 << 'GCONF'
     #!/bin/bash
@@ -84,8 +86,6 @@ runcmd:
   - apt-get install -y /tmp/chrome.deb
 
   # ── Install QZ Tray PROPERLY (stock 2.2.6 from qz.sh) ───────
-  # Creates /opt/qz-tray/ with bundled JRE, launcher script,
-  # correct JVM flags, and auto-generated SSL certs
   - wget -O - qz.sh | bash
 
   # ── Swap in custom jar (required by packing.example.com) ────
@@ -101,8 +101,20 @@ runcmd:
   - chmod 755 /opt/qz-tray/qz-tray.properties
   - chmod 755 /opt/qz-tray/qz-tray.svg
 
-  # ── Openbox kiosk autostart ──────────────────────────────────
-  # Order matters: trayer -> QZ Tray -> Chrome
+  # ── Chrome managed policy: disable password manager/autofill ─
+  - mkdir -p /etc/opt/chrome/policies/managed
+  - |
+    cat > /etc/opt/chrome/policies/managed/kiosk.json << 'POLICY'
+    {
+      "PasswordManagerEnabled": false,
+      "AutofillAddressEnabled": false,
+      "AutofillCreditCardEnabled": false
+    }
+    POLICY
+
+  # ── Openbox autostart — launches the watchdog only ──────────
+  # The watchdog starts trayer -> QZ Tray -> Chrome and keeps
+  # them alive. Do NOT also start them here (would double-launch).
   - mkdir -p /home/ubuntu/.config/openbox
   - |
     cat > /home/ubuntu/.config/openbox/autostart << 'AUTOSTART'
@@ -111,27 +123,8 @@ runcmd:
     xset s noblank &
     unclutter -idle 3 -root &
 
-    # System tray - QZ Tray requires one to attach to
-    trayer --edge top --align right --widthtype request --alpha 0 --tint 0x000000 &
-    sleep 3
-
-    # QZ Tray via proper launcher (bundled JRE + correct JVM flags)
-    /opt/qz-tray/qz-tray &
-    sleep 5
-
-    google-chrome \
-      --kiosk \
-      --no-sandbox \
-      --password-store=basic \
-      --disable-infobars \
-      --disable-session-crashed-bubble \
-      --disable-restore-session-state \
-      --noerrdialogs \
-      --disable-translate \
-      --no-first-run \
-      --disable-features=TranslateUI \
-      --disk-cache-dir=/dev/null \
-      http://packing.example.com &
+    # Self-healing watchdog: starts and maintains QZ Tray + Chrome
+    /home/ubuntu/kiosk-watchdog.sh &
     AUTOSTART
   - chmod +x /home/ubuntu/.config/openbox/autostart
 
@@ -158,11 +151,20 @@ runcmd:
   - mkdir -p /home/ubuntu/.local/share/keyrings
   - echo -n "" > /home/ubuntu/.local/share/keyrings/login.keyring
 
-  # ── Download helper scripts from MAAS laptop ────────────────
+  # ── Fonts: folder + 4 font files from MAAS Files API ────────
+  - mkdir -p /home/ubuntu/fonts
+  - curl -fsSL -o /home/ubuntu/fonts/Msung.FNT "http://10.0.50.99:5240/MAAS/api/2.0/files/?op=get_by_key&key=YOUR_FILE_KEY"
+  - curl -fsSL -o /home/ubuntu/fonts/Msung24BitMapGB2312.FNT "http://10.0.50.99:5240/MAAS/api/2.0/files/?op=get_by_key&key=YOUR_FILE_KEY"
+  - curl -fsSL -o /home/ubuntu/fonts/GB.ZSU "http://10.0.50.99:5240/MAAS/api/2.0/files/?op=get_by_key&key=YOUR_FILE_KEY"
+  - curl -fsSL -o /home/ubuntu/fonts/Test-UTF8.txt "http://10.0.50.99:5240/MAAS/api/2.0/files/?op=get_by_key&key=YOUR_FILE_KEY"
+
+  # ── Helper scripts from MAAS laptop nginx (always current) ──
   - wget http://10.0.50.99/change-printer.sh -O /home/ubuntu/change-printer.sh
   - wget http://10.0.50.99/printer-watchdog.sh -O /home/ubuntu/printer-watchdog.sh
   - wget http://10.0.50.99/kiosk-check.sh -O /home/ubuntu/kiosk-check.sh || true
-  - chmod +x /home/ubuntu/change-printer.sh /home/ubuntu/printer-watchdog.sh
+  - wget http://10.0.50.99/kiosk-watchdog.sh -O /home/ubuntu/kiosk-watchdog.sh
+  - wget http://10.0.50.99/install-chinese-fonts.sh -O /home/ubuntu/install-chinese-fonts.sh
+  - chmod +x /home/ubuntu/change-printer.sh /home/ubuntu/printer-watchdog.sh /home/ubuntu/kiosk-watchdog.sh /home/ubuntu/install-chinese-fonts.sh
   - chmod +x /home/ubuntu/kiosk-check.sh || true
 
   # ── Fix all ownership under /home/ubuntu ────────────────────
@@ -173,8 +175,10 @@ runcmd:
   - chmod 755 /tmp/meshinstall.sh
   - /tmp/meshinstall.sh https://10.0.50.30:4430 'YOUR_MESH_KEY'
 
-  # ── Configure Zebra printer ──────────────────────────────────
+  # ── Configure Zebra printer, then load fonts + set speed ────
   - bash /home/ubuntu/change-printer.sh || true
+  - sleep 10
+  - bash /home/ubuntu/install-chinese-fonts.sh || true
 
   # ── Printer watchdog cron — as ubuntu, every 30 seconds ─────
   - (crontab -u ubuntu -l 2>/dev/null | grep -v printer-watchdog; echo "* * * * * /home/ubuntu/printer-watchdog.sh"; echo "* * * * * sleep 30 && /home/ubuntu/printer-watchdog.sh") | crontab -u ubuntu -

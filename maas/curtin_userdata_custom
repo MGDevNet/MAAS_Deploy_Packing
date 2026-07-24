@@ -1,13 +1,7 @@
 #cloud-config
-# =============================================================
 # Curtin preseed for MAAS deployment
-# Location on MAAS server:
-#   /var/snap/maas/common/preseeds/curtin_userdata_custom
-#
-# Removes MAAS apt proxy and old cloud-init configs
-# after every deployment
-# =============================================================
-
+# Location: /var/snap/maas/common/preseeds/curtin_userdata_custom
+# Removes MAAS apt proxy and old cloud-init configs after deployment.
 debconf_selections:
  maas: |
   {{for line in str(curtin_preseed).splitlines()}}
